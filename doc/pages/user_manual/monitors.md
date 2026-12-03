@@ -104,9 +104,17 @@ Real-time keywords may not work in parallel MPI computations. It depends on how 
 |-------------------|--------------------------------------------------------------------------------------------------|---------------------|
 | name              | *CHARACTER*: Name of the monitor.                                                                | **Mandatory Keyword** |
 | marker            | *CHARACTER*: Name of the boundary where a variable will be monitored.                             | **Mandatory Keyword** |
-| variable          | *CHARACTER*: Variable to be monitored. Implemented options are: mass-flow, flow, pressure-force, viscous-force, force, lift, drag, pressure-average. | **Mandatory Keyword** |
+| variable          | *CHARACTER*: Variable to be monitored. Implemented options are: mass-flow, flow, pressure-force, viscous-force, force, lift, drag, pressure-average, mass-weighted-thermodynamics (compressible NS mesh boundaries). | **Mandatory Keyword** |
 | reference surface | *REAL*: Reference surface [area] for the monitor. Needed for "lift" and "drag" computations.    | --                  |
 | direction         | *REAL(3)*: Direction in which the force is going to be measured. Needed for "pressure-force", "viscous-force" and "force". Can be specified for "lift" (default [0.d0,1.d0,0.d0]) and "drag" (default [1.d0,0.d0,0.d0]). | --                  |
+
+The `mass-weighted-thermodynamics` monitor writes `T0 (K)`, `p0 (Pa)`,
+`T (K)` and `p (Pa)` after the iteration and solver time in its `.surface`
+file. The run display shows its total temperature. The monitor evaluates the
+fluid-side state and weights each quantity by the signed outward normal mass
+flux. It sums the moments over all MPI ranks before dividing by the net
+mass flow. A boundary with zero net flow, cancellation at round-off level,
+or an invalid fluid state produces `NaN` values.
 
 ## Volume monitors
 
@@ -308,7 +316,8 @@ Zero/negative net throughflow (using `flow floor (kg/s)`) or reverse source flux
 exceeding 1e-8 of net extraction holds the last valid prescribed temperature.
 The existing inlet BC value is retained directly, without a duplicate controller
 temperature state. Nonfinite source moments, nonpositive source density/pressure
-or a nonpositive temperature are errors. No per-step temperature log is written.
+or a nonpositive temperature are errors. The coupling writes no per-step log of the
+applied inlet temperature.
 
 This is an explicit complete-step mean-temperature boundary coupling, not a
 pointwise interface constraint or an implicit simultaneous energy solve. The

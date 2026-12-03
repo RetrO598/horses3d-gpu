@@ -28,6 +28,7 @@ module SurfaceMonitorClass
       integer                         :: marker
       real(kind=RP), allocatable      :: referenceSurface
       real(kind=RP), allocatable      :: values(:)
+      real(kind=RP), allocatable      :: thermodynamic_values(:,:)
       real(kind=RP)                   :: dynamicPressure
       character(len=STR_LEN_MONITORS) :: monitorName
       character(len=STR_LEN_MONITORS) :: fileName
@@ -104,7 +105,6 @@ module SurfaceMonitorClass
 !        Enable the monitor
 !        ------------------
          self % active = .true.
-         allocate ( self % values(BUFFER_SIZE) )
 !
 !        Get the surface marker
 !        ----------------------
@@ -267,6 +267,13 @@ module SurfaceMonitorClass
             case ("pressure-average")
                self % isDimensionless = .false.
 
+#ifdef NAVIERSTOKES
+            case ("mass-weighted-thermodynamics")
+               if (self%IBM) error stop "Mass-weighted thermodynamics requires a mesh boundary"
+               self%isDimensionless = .false.
+               allocate(self%thermodynamic_values(4, BUFFER_SIZE))
+#endif
+
             case default
 
                if ( len_trim (self % variable) .eq. 0 ) then
@@ -282,12 +289,16 @@ module SurfaceMonitorClass
                   print*, "   * lift"
                   print*, "   * drag"
                   print*, "   * pressure-average"
+#ifdef NAVIERSTOKES
+                  print*, "   * mass-weighted-thermodynamics"
+#endif
                   error stop "error stopped."
 
                end if
 !
 !        **********
          end select
+         if (.not. allocated(self%thermodynamic_values)) allocate(self%values(BUFFER_SIZE))
 !        **********
 !
 !        Prepare the file in which the monitor is exported
@@ -310,7 +321,11 @@ module SurfaceMonitorClass
             end if
 
             write( fID , * )
-            write( fID , '(A10,2X,A24,2X,A24)' ) "Iteration" , "Time" , trim(self % variable)
+            if (allocated(self%thermodynamic_values)) then
+               write(fID, '(A10,5(2X,A24))') "Iteration", "Time", "T0 (K)", "p0 (Pa)", "T (K)", "p (Pa)"
+            else
+               write( fID , '(A10,2X,A24,2X,A24)' ) "Iteration" , "Time" , trim(self % variable)
+            end if
 
             close ( fID )
          end if
@@ -444,7 +459,12 @@ module SurfaceMonitorClass
 #endif
          case ("pressure-average")
             self % values(bufferPosition) = ScalarSurfaceIntegral(mesh, self % marker, PRESSURE_FORCE, iter) / ScalarSurfaceIntegral(mesh, self % marker, SURFACE, iter)
-  
+
+#ifdef NAVIERSTOKES
+         case ("mass-weighted-thermodynamics")
+            call MassWeightedSurfaceConditions(mesh, self%marker, self%thermodynamic_values(:,bufferPosition))
+#endif
+
          end select
          
 
@@ -461,7 +481,11 @@ module SurfaceMonitorClass
          implicit none
          class(SurfaceMonitor_t), intent(in)   :: self
 
-         write(STD_OUT , '(3X,A10)' , advance = "no") trim(self % monitorName(1 : MONITOR_LENGTH))
+         if (allocated(self%thermodynamic_values)) then
+            write(STD_OUT, '(3X,A10)', advance="no") trim(self%monitorName(1:MONITOR_LENGTH-3))//"-T0"
+         else
+            write(STD_OUT , '(3X,A10)' , advance = "no") trim(self % monitorName(1 : MONITOR_LENGTH))
+         end if
 
       end subroutine SurfaceMonitor_WriteLabel
    
@@ -476,7 +500,11 @@ module SurfaceMonitorClass
          class(SurfaceMonitor_t) :: self
          integer                 :: bufferLine
 
-         write(STD_OUT , '(1X,A,1X,ES10.3)' , advance = "no") "|" , self % values ( bufferLine ) 
+         if (allocated(self%thermodynamic_values)) then
+            write(STD_OUT, '(1X,A,1X,ES10.3)', advance="no") "|", self%thermodynamic_values(1,bufferLine)
+         else
+            write(STD_OUT , '(1X,A,1X,ES10.3)' , advance = "no") "|" , self % values ( bufferLine )
+         end if
 
       end subroutine SurfaceMonitor_WriteValue 
 
@@ -503,15 +531,26 @@ module SurfaceMonitorClass
 
             open( newunit = fID , file = trim ( self % fileName ) , action = "write" , access = "append" , status = "old" )
          
-            do i = 1 , no_of_lines
-               write( fID , '(I10,2X,ES24.16,2X,ES24.16)' ) iter(i) , t(i) , self % values(i)
-   
-            end do
+            if (allocated(self%thermodynamic_values)) then
+               do i = 1, no_of_lines
+                  write(fID, '(I10,5(2X,ES24.16))') iter(i), t(i), self%thermodynamic_values(:,i)
+               end do
+            else
+               do i = 1, no_of_lines
+                  write(fID, '(I10,2(2X,ES24.16))') iter(i), t(i), self%values(i)
+               end do
+            end if
         
             close ( fID )
          end if
          
-         if ( no_of_lines .ne. 0 ) self % values(1) = self % values(no_of_lines)
+         if (no_of_lines > 0) then
+            if (allocated(self%thermodynamic_values)) then
+               self%thermodynamic_values(:,1) = self%thermodynamic_values(:,no_of_lines)
+            else
+               self%values(1) = self%values(no_of_lines)
+            end if
+         end if
       
       end subroutine SurfaceMonitor_WriteToFile
 !
@@ -520,6 +559,7 @@ module SurfaceMonitorClass
          class(SurfaceMonitor_t), intent(inout) :: self
          
          safedeallocate (self % values)
+         safedeallocate (self % thermodynamic_values)
          safedeallocate (self % referenceSurface)
       end subroutine SurfaceMonitor_Destruct
 !
@@ -544,8 +584,12 @@ module SurfaceMonitorClass
             end if
             
             safedeallocate(to % values)
-            allocate ( to % values( size(from % values) ) )
-            to % values          = from % values
+            safedeallocate(to % thermodynamic_values)
+            if (allocated(from%thermodynamic_values)) then
+               to%thermodynamic_values = from%thermodynamic_values
+            else
+               to%values = from%values
+            end if
             
             to % dynamicPressure = from % dynamicPressure
             to % monitorName     = from % monitorName

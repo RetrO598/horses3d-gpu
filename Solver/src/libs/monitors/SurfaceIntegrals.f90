@@ -21,7 +21,7 @@ module SurfaceIntegrals
    public   SURFACE, TOTAL_FORCE, PRESSURE_FORCE, VISCOUS_FORCE, MASS_FLOW, FLOW_RATE, PRESSURE_DISTRIBUTION
    public   ScalarSurfaceIntegral, VectorSurfaceIntegral, ScalarDataReconstruction, VectorDataReconstruction
 #ifdef NAVIERSTOKES
-   public   TotalConditionSurfaceMoments
+   public   TotalConditionSurfaceMoments, MassWeightedSurfaceConditions
 #endif
 
    integer, parameter   :: SURFACE = 1
@@ -37,7 +37,7 @@ module SurfaceIntegrals
 !  ========
    contains
 #ifdef NAVIERSTOKES
-      subroutine TotalConditionSurfaceMoments(mesh, zones, include_work, moments)
+      subroutine TotalConditionSurfaceMoments(mesh, zones, include_work, moments, static_moments)
          ! Signed outward mass flow, mass-weighted T0 (K), reverse mass flow,
          ! invalid state count, volume flow, and mass-weighted p0.
          ! Flow and pressure scales are applied by the caller.
@@ -45,47 +45,60 @@ module SurfaceIntegrals
          integer, intent(in) :: zones(:)
          logical, intent(in) :: include_work
          real(kind=RP), intent(out) :: moments(6)
+         real(kind=RP), intent(out), optional :: static_moments(2)
          integer :: z, k, fID, zoneID
-         real(kind=RP) :: mass, thermal, reverse, bad, volume, pressure, face_moments(6)
+         logical :: include_static
+         real(kind=RP) :: mass, thermal, reverse, bad, volume, pressure, static_thermal, static_pressure
+         real(kind=RP) :: face_moments(8), sums(8)
 #ifdef _HAS_MPI_
-         integer :: ierr
-         real(kind=RP) :: local(6)
+         integer :: ierr, count
+         real(kind=RP) :: local(8)
 #endif
-         moments = 0
+         include_static = present(static_moments)
+         sums = 0
          do z = 1, size(zones)
             zoneID = zones(z)
             call ProlongToFaces(mesh, zoneID)
             mass = 0; thermal = 0; reverse = 0; bad = 0; volume = 0; pressure = 0
-            !$acc parallel loop gang present(mesh) private(fID,face_moments) reduction(+:mass,thermal,reverse,bad,volume,pressure)
+            static_thermal = 0; static_pressure = 0
+            !$acc parallel loop gang present(mesh) private(fID,face_moments) &
+            !$acc& reduction(+:mass,thermal,reverse,bad,volume,pressure,static_thermal,static_pressure)
             do k = 1, mesh%zones(zoneID)%no_of_faces
                fID = mesh%zones(zoneID)%faces(k)
-               face_moments = TotalConditionFaceMoments(mesh%faces(fID), include_work)
+               face_moments = TotalConditionFaceMoments(mesh%faces(fID), include_work, include_static)
                mass = mass + face_moments(1)
                thermal = thermal + face_moments(2)
                reverse = reverse + face_moments(3)
                bad = bad + face_moments(4)
                volume = volume + face_moments(5)
                pressure = pressure + face_moments(6)
+               static_thermal = static_thermal + face_moments(7)
+               static_pressure = static_pressure + face_moments(8)
             end do
             !$acc end parallel loop
-            moments = moments + [mass, thermal, reverse, bad, volume, pressure]
+            sums = sums + [mass, thermal, reverse, bad, volume, pressure, static_thermal, static_pressure]
          end do
 #ifdef _HAS_MPI_
-         local = moments
-         call MPI_Allreduce(local, moments, size(moments), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+         count = merge(8, 6, include_static)
+         local = sums
+         call MPI_Allreduce(local, sums, count, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
 #endif
+         moments = sums(:6)
+         if (include_static) static_moments = sums(7:8)
       end subroutine TotalConditionSurfaceMoments
 
-      function TotalConditionFaceMoments(f, include_work) result(moments)
+      function TotalConditionFaceMoments(f, include_work, include_static) result(moments)
          !$acc routine vector
          class(Face), intent(in) :: f
-         logical, intent(in) :: include_work
-         real(kind=RP) :: moments(6)
-         real(kind=RP) :: mass, thermal, reverse, bad, volume, pressure, rho, p, v2, flux, total_ratio, tt, weight
+         logical, intent(in) :: include_work, include_static
+         real(kind=RP) :: moments(8)
+         real(kind=RP) :: mass, thermal, reverse, bad, volume, pressure, static_thermal, static_pressure
+         real(kind=RP) :: rho, p, v2, flux, total_ratio, tt, static_t, weight
          integer :: i, j
          mass = 0; thermal = 0; reverse = 0; bad = 0; volume = 0; pressure = 0
-         !$acc loop vector collapse(2) private(rho,p,v2,flux,total_ratio,tt,weight) &
-         !$acc& reduction(+:mass,thermal,reverse,bad,volume,pressure)
+         static_thermal = 0; static_pressure = 0
+         !$acc loop vector collapse(2) private(rho,p,v2,flux,total_ratio,tt,static_t,weight) &
+         !$acc& reduction(+:mass,thermal,reverse,bad,volume,pressure,static_thermal,static_pressure)
          do j = 0, f%Nf(2); do i = 0, f%Nf(1)
             rho = f%storage(1)%Q(IRHO,i,j)
             if (rho <= 0) then
@@ -105,14 +118,38 @@ module SurfaceIntegrals
             mass = mass + weight*flux
             thermal = thermal + weight*flux*tt
             reverse = reverse + weight*max(-flux, 0.0_RP)
+            if (include_work .or. include_static) static_t = dimensionless%gammaM2*(p/rho)*refValues%T
             if (include_work) then
-               total_ratio = tt/(dimensionless%gammaM2*(p/rho)*refValues%T)
+               total_ratio = tt/static_t
                volume = volume + weight*flux/rho
                pressure = pressure + weight*flux*p*total_ratio**thermodynamics%gammaDivGammaMinus1
             end if
+            if (include_static) then
+               static_thermal = static_thermal + weight*flux*static_t
+               static_pressure = static_pressure + weight*flux*p
+            end if
          end do; end do
-         moments = [mass, thermal, reverse, bad, volume, pressure]
+         moments = [mass, thermal, reverse, bad, volume, pressure, static_thermal, static_pressure]
       end function TotalConditionFaceMoments
+
+      subroutine MassWeightedSurfaceConditions(mesh, zoneID, conditions)
+         use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_quiet_nan, ieee_value
+         class(HexMesh), intent(inout) :: mesh
+         integer, intent(in) :: zoneID
+         real(kind=RP), intent(out) :: conditions(4)
+         real(kind=RP) :: moments(6), static_moments(2), absolute_flow
+
+         call TotalConditionSurfaceMoments(mesh, [zoneID], .true., moments, static_moments)
+         conditions = ieee_value(0.0_RP, ieee_quiet_nan)
+         if (moments(4) /= 0 .or. .not. all(ieee_is_finite([moments, static_moments]))) return
+
+         ! Reject zero net flow and cancellation at round-off level.
+         absolute_flow = abs(moments(1) + moments(3)) + moments(3)
+         if (abs(moments(1)) <= 64*epsilon(1.0_RP)*absolute_flow) return
+
+         ! Total temperature (K), total pressure (Pa), static temperature (K), static pressure (Pa).
+         conditions = [moments(2), moments(6)*refValues%p, static_moments(1), static_moments(2)*refValues%p]/moments(1)
+      end subroutine MassWeightedSurfaceConditions
 #endif
 !  ========
 !

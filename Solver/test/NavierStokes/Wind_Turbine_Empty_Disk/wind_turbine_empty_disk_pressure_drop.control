@@ -171,6 +171,18 @@ restart file name               = RESULTS/wind_turbine_empty_disk_coupling.hsol
    variable = pressure-average
 #end
 
+#define surface monitor 8
+   name = disk-upstream-thermodynamics
+   marker = disk_upstream
+   variable = mass-weighted-thermodynamics
+#end
+
+#define surface monitor 9
+   name = disk-downstream-thermodynamics
+   marker = disk_downstream
+   variable = mass-weighted-thermodynamics
+#end
+
 #define mass flow balance
    enabled = .true.
    constraint = equal-mass-flow
