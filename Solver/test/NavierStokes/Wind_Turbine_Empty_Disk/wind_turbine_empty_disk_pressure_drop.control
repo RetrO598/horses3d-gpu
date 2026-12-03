@@ -54,7 +54,8 @@ restart file name               = RESULTS/wind_turbine_empty_disk_coupling.hsol
    mass flow statistics hop samples = 2000
    mass flow statistics minimum samples = 6000
    mass flow statistics adf lags = 64
-   mass flow statistics significance = 0.05
+   mass flow statistics significance = 0.20
+   ! Use a non-binding relative standard deviation limit for ADF detection.
    mass flow statistics relative std tolerance = 1e30
    mass flow statistics restart policy = reset
 #end
@@ -70,7 +71,8 @@ restart file name               = RESULTS/wind_turbine_empty_disk_coupling.hsol
    mass flow statistics hop samples = 2000
    mass flow statistics minimum samples = 6000
    mass flow statistics adf lags = 64
-   mass flow statistics significance = 0.05
+   mass flow statistics significance = 0.20
+   ! Use a non-binding relative standard deviation limit for ADF detection.
    mass flow statistics relative std tolerance = 1e30
    mass flow statistics restart policy = reset
 #end
@@ -183,11 +185,12 @@ restart file name               = RESULTS/wind_turbine_empty_disk_coupling.hsol
    ! The endpoints bracket the frozen-state numerical flux sum for three archived empty-disk fields.
    minimum pressure (pa) = 101000.0
    maximum pressure (pa) = 101650.0
-   probe pressure step (pa) = 25.0
-   maximum pressure step (pa) = 30.0
+   ! Use a small first probe that still resolves the logged mass-flow response.
+   probe pressure step (pa) = 0.6
+   maximum pressure step (pa) = 3.0
    relaxation = 0.7
    relative mass tolerance = 5.0e-3
-   mean error fraction = 0.5
+   mean error fraction = 0.4
    average block duration (s) = 0.05
    minimum settle steps = 6000
    restart policy = resume

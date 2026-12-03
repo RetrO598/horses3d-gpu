@@ -202,15 +202,21 @@ Mass-flow balance controls the outlet pressure using mass-flow statistics only;
 CFD residuals are not a controller convergence criterion. After every pressure
 change, all observed boundaries must pass detection after the stage began and
 `minimum settle steps` must elapse before block averaging starts. During block
-averaging, the detector is not rerun: block-to-block drift and standard deviation
-gate response quality. Poor-quality blocks are skipped while averaging continues.
+averaging, the detector is not rerun. The controller evaluates each completed
+block using its mean flows. Block-to-block drift and standard deviation are
+logged as diagnostics, with drift recorded as `-1` when no previous block is
+available.
 
-A flow response is accepted when its absolute error is at most
+A flow response meets the constraint when its absolute error is at most
 `absolute mass tolerance (kg/s)` plus `relative mass tolerance` times the reference
-flow scale (bounded below by `flow floor (kg/s)`). The controller then collects two
-fresh blocks at the same pressure. Only a second acceptable response within the
-flow tolerance marks the balance complete. A failed confirmation is reused for
-the next pressure proposal.
+flow scale (bounded below by `flow floor (kg/s)`). The controller then collects one
+fresh block at the same pressure. Only a second response within the flow
+tolerance marks the balance complete. A failed confirmation is reused for the
+next pressure proposal.
+
+Outside a sign-changing bracket, the relaxed secant method uses a prior response
+only if its residual differs from the current residual by more than twice
+`mean error fraction` times the flow tolerance.
 
 There is no controller timeout, outer evaluation limit, or statistics retry limit.
 The obsolete `maximum settle steps`, `maximum outer evaluations`,

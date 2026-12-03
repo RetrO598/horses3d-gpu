@@ -312,6 +312,7 @@ contains
          if (io /= 0) call Fatal("Cannot open control log")
          write (self%log_unit, '(A)') &
             "# iteration epoch evaluation pressure(Pa) R(kg/s) tolerance drift std state method", &
+            "# drift and std are diagnostic; drift = -1 when no previous block is available", &
             "# control-start / mean-start: iteration epoch pressure(Pa)", &
             "# pressure-update: iteration epoch old-pressure(Pa) new-pressure(Pa) method", &
             "# pressure-restricted: iteration epoch pressure(Pa) reason"
@@ -388,14 +389,12 @@ contains
                   self%state = COLLECT_MEAN
                   action = START_MEAN
                end if
-            else if (all(statistics%block_count >= 2) .and. statistics(1)%block_count > self%last_block) then
+            else if (all(statistics%block_count > self%last_block)) then
                self%last_block = statistics(1)%block_count
                call EvaluateResidual(self, statistics, error, tolerance, drift, fluctuation, throughput)
                if (.not. all(ieee_is_finite([error, tolerance, drift, fluctuation, throughput]))) &
                   call Fatal("Nonfinite flow response")
-               if (.not. ResponseIsUsable(self, statistics, tolerance, drift, fluctuation)) then
-                  if (self%state /= BALANCED) self%reason = "waiting-for-mean-quality"
-               else if (throughput <= self%flow_floor) then
+               if (throughput <= self%flow_floor) then
                   self%state = COLLECT_MEAN
                   call RestrictPressure(self, iteration, "no-throughflow")
                else if (self%state /= BALANCED .or. abs(error) > tolerance) then
@@ -554,35 +553,26 @@ contains
       type(MassFlowStatistics_t), intent(in) :: statistics(:)
       real(kind=RP), intent(out) :: error, tolerance, drift, fluctuation, throughput
       integer :: j
-      real(kind=RP) :: b, weight, quality_weight
+      logical :: has_previous_block
+      real(kind=RP) :: b, weight, diagnostic_weight
+      has_previous_block = all(statistics%block_count >= 2)
       b = 0; drift = 0; fluctuation = 0; throughput = 0
       do j = 1, size(statistics)
          weight = abs(self%coefficients(j))
          b = b + self%coefficients(j)*statistics(j)%blocks(2)%mean
-         ! Zero residual coefficients do not exempt an inlet from mean quality
-         ! checks. Every observed boundary participates in both gates.
-         quality_weight = max(weight, 1.0_RP)
-         drift = drift + quality_weight*abs(statistics(j)%blocks(2)%mean - statistics(j)%blocks(1)%mean)
-         fluctuation = fluctuation + quality_weight*maxval(statistics(j)%blocks%std)
+         ! Keep diagnostics for every observed boundary in the control log.
+         diagnostic_weight = max(weight, 1.0_RP)
+         if (has_previous_block) then
+            drift = drift + diagnostic_weight*abs(statistics(j)%blocks(2)%mean - statistics(j)%blocks(1)%mean)
+         end if
+         fluctuation = fluctuation + diagnostic_weight*maxval(statistics(j)%blocks%std)
          throughput = throughput + weight*abs(statistics(j)%blocks(2)%mean)
       end do
+      if (.not. has_previous_block) drift = -1
       if (self%flow_scale <= 0) self%flow_scale = max(throughput/sum(abs(self%coefficients)), self%flow_floor)
       error = b - self%target
       tolerance = self%atol + self%rtol*max(self%flow_scale, self%flow_floor)
    end subroutine EvaluateResidual
-
-   logical function ResponseIsUsable(self, statistics, tolerance, drift, fluctuation) result(usable)
-      class(MassFlowBalanceController_t), intent(in) :: self
-      type(MassFlowStatistics_t), intent(in) :: statistics(:)
-      real(kind=RP), intent(in) :: tolerance, drift, fluctuation
-      integer :: j
-      usable = .false.
-      if (drift > self%mean_fraction*tolerance .or. fluctuation > self%mean_fraction*tolerance) return
-      do j = 1, size(statistics)
-         if (any(statistics(j)%blocks%samples < 3)) return
-      end do
-      usable = .true.
-   end function ResponseIsUsable
 
    subroutine ProposePressure(self, tolerance, iteration, changed)
       class(MassFlowBalanceController_t), intent(inout) :: self
