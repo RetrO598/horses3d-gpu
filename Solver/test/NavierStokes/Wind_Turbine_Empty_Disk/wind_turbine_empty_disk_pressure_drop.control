@@ -1,8 +1,9 @@
 ! NTNU wind tunnel with mass-flow and pressure-work coupling across the empty disk.
-! Reference adA_g2p2_0000215483.tec: mass-flow-weighted p0, downstream minus upstream = -12.704263 Pa.
-! Reference p0_up = 101382.107349 Pa, p0_down = 101369.403087 Pa.
-! Calibrate the work input against this jump using the upstream reference state:
-! delta_p_work = (mass_flow/volume_flow)*cp*T0_up*((p0_down/p0_up)^((gamma-1)/gamma)-1).
+! Reference adA_g2p2_0000215483 (Model A, nominal delta_p0 = -55.126 Pa, thrust 34.49 N).
+! The Gaussian-smeared AD force spans x = 3.55-3.76 m, so the p0 jump between the two disk
+! faces (-12.7 Pa) is only part of the load. A tunnel momentum balance of the reference gives
+! a realised thrust of 23.35 N (power 214 W), i.e. -23.35 N / (pi*0.447^2) = -37.2 Pa.
+! The controller sets T0 and p0 on disk_downstream from this isentropic work per unit volume.
 Flow equations                  = NS
 mesh file name                  = MESH/Wind_turbine_disk_empty_cgns_g2_mesh.h5
 reference length (m)            = 1.0
@@ -23,7 +24,7 @@ time integration                = explicit
 explicit method                 = rk3
 Number of time steps            = 100000000
 ! Solver time uses Lref/Uref, about 0.1 s for this case.
-final time                      = 30.0
+final time                      = 80.0
 Convergence tolerance           = 1.0e-13
 cfl                             = 0.5
 dcfl                            = 0.5
@@ -31,10 +32,11 @@ dcfl                            = 0.5
 Output Interval                 = 2000
 autosave mode                   = time
 autosave interval               = 3.0
-solution file name              = RESULTS/wind_turbine_empty_disk_coupling.hsol
+solution file name              = RESULTS/RESULTS_Balance/wind_turbine_empty_disk_coupling.hsol
 save gradients with solution    = .false.
-restart                         = .false.
-restart file name               = RESULTS/wind_turbine_empty_disk_coupling.hsol
+! Restart from the Restart run at t = 27 (R = -0.53 kg/s at 101352.83 Pa); controller history is reset below.
+restart                         = .true.
+restart file name               = RESULTS/RESULTS_Restart/wind_turbine_empty_disk_coupling_0000388316.hsol
 
 ! Tunnel inlet and outlet use the freestream defaults.
 #define boundary inlet
@@ -48,30 +50,31 @@ restart file name               = RESULTS/wind_turbine_empty_disk_coupling.hsol
 ! At x = 3.635 m the flow leaves the CFD domain through the disk.
 #define boundary disk_upstream
    type = Outflow
-   pressure = 101334.287681
+   ! Root of the fitted response R = -0.102 kg/s/Pa * (p - 101347.8) from the Restart run.
+   pressure = 101347.8
    mass flow statistics = .true.
    mass flow statistics history capacity = 32768
    mass flow statistics hop samples = 2000
    mass flow statistics minimum samples = 6000
    mass flow statistics adf lags = 64
-   mass flow statistics significance = 0.20
+   mass flow statistics significance = 0.10
    ! Use a non-binding relative standard deviation limit for ADF detection.
    mass flow statistics relative std tolerance = 1e30
    mass flow statistics restart policy = reset
 #end
 
 ! At x = 3.685 m the flow enters the CFD domain again along +x.
-! Seed the inlet from the reference downstream disk face.
+! Seed the inlet with p0_up - 37.2 Pa and the matching isentropic T0 drop (about 0.030 K).
 #define boundary disk_downstream
    type = TotalInflow
-   total pressure = 101369.403087
-   total temperature = 288.925267
+   total pressure = 101353.2
+   total temperature = 288.9119
    mass flow statistics = .true.
    mass flow statistics history capacity = 32768
    mass flow statistics hop samples = 2000
    mass flow statistics minimum samples = 6000
    mass flow statistics adf lags = 64
-   mass flow statistics significance = 0.20
+   mass flow statistics significance = 0.10
    ! Use a non-binding relative standard deviation limit for ADF detection.
    mass flow statistics relative std tolerance = 1e30
    mass flow statistics restart policy = reset
@@ -189,7 +192,7 @@ restart file name               = RESULTS/wind_turbine_empty_disk_coupling.hsol
    coupling mode = pressure-rise
    coupling source boundaries = disk_upstream
    coupling target boundaries = disk_downstream
-   work pressure rise (pa) = -12.700548
+   work pressure rise (pa) = -37.2
    observed boundaries = disk_upstream, disk_downstream
    controlled boundaries = disk_upstream
    flow coefficients = 1, 1
@@ -197,13 +200,17 @@ restart file name               = RESULTS/wind_turbine_empty_disk_coupling.hsol
    ! The endpoints bracket the frozen-state numerical flux sum for three archived empty-disk fields.
    minimum pressure (pa) = 101000.0
    maximum pressure (pa) = 101650.0
-   ! Use a small first probe that still resolves the logged mass-flow response.
-   probe pressure step (pa) = 0.6
-   maximum pressure step (pa) = 3.0
-   relaxation = 0.7
+   ! A 1.5 Pa probe changes R by about 0.15 kg/s, several times the tolerance.
+   probe pressure step (pa) = 1.5
+   maximum pressure step (pa) = 4.0
+   ! Settled responses are linear (fit rms 0.022 kg/s), so take the full secant step.
+   relaxation = 1.0
    relative mass tolerance = 5.0e-3
    mean error fraction = 0.4
    average block duration (s) = 0.05
-   minimum settle steps = 6000
-   restart policy = resume
+   ! The response lags the pressure by tau = 2.2 time units (about 31600 steps);
+   ! wait about 4 tau so every evaluation sees the settled flow.
+   minimum settle steps = 120000
+   ! Drop the transient evaluation points of the previous run.
+   restart policy = reset
 #end
